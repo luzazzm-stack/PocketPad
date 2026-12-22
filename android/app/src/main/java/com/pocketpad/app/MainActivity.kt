@@ -145,9 +145,10 @@ class MainActivity : ComponentActivity() {
                     ui = UiState.Connecting(if (usb) "Connecting over USB…" else "Connecting…")
                     // A USB link needs no address or code, so it must not overwrite the
                     // remembered Wi-Fi PC.
-                    if (!usb) prefs.edit().putString("host", host).putString("token", token).apply()
+                    if (!usb) prefs.edit().putString("host", host)
+                        .putString("token", Discovery.normalizeCode(token)).apply()
                     val name = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                    val conn = PadConnection(host.trim(), token.trim(), name)
+                    val conn = PadConnection(host.trim(), Discovery.normalizeCode(token), name)
                     conn.start { event ->
                         runOnUiThread {
                             ui = when (event) {
@@ -163,7 +164,7 @@ class MainActivity : ComponentActivity() {
                                         // one. Ask the Wi-Fi who holds our code (PROTOCOL.md
                                         // "Discovery") and retry there.
                                         scope.launch {
-                                            val found = Discovery.find(token)
+                                            val found = Discovery.find(Discovery.normalizeCode(token))
                                             if (found != null) connect(found, token, searched = true)
                                             else ui = UiState.Idle(friendlyError("failed", event.error))
                                         }
@@ -355,6 +356,11 @@ private fun ConnectScreen(
                 onValueChange = { token = it },
                 label = { Text("Code") },
                 singleLine = true,
+                // A 16-character code: autocorrect must keep its hands off it.
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Ascii,
+                    autoCorrectEnabled = false,
+                ),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color(0xFFF787B7),
                     unfocusedTextColor = Color(0xFFF787B7),

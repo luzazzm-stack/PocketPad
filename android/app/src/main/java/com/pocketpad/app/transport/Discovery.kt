@@ -22,6 +22,10 @@ object Discovery {
     const val KIND_REPLY: Byte = 0x01
     const val SIZE = 8
 
+    /** A pairing code as typed by hand: spaces, dashes and capitals do not matter. */
+    fun normalizeCode(typed: String): String =
+        typed.filterNot { it == '-' || it.isWhitespace() }.lowercase()
+
     /** First 4 bytes of SHA-256 of the UTF-8 pairing code. */
     fun fingerprint(token: String): ByteArray =
         MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8)).copyOf(4)

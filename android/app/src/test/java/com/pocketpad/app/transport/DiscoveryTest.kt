@@ -1,6 +1,7 @@
 package com.pocketpad.app.transport
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +19,11 @@ class DiscoveryTest {
             byteArrayOf(0x44, 0x01, 0x00, 0x00, 0xBF.toByte(), 0xA9.toByte(), 0x53, 0x81.toByte()),
             Discovery.encode(Discovery.KIND_REQUEST, fp),
         )
+    }
+
+    @Test
+    fun `a typed code matches the PC's code`() {
+        assertEquals("ed8df5da01234567", Discovery.normalizeCode(" ED8D f5da-0123 4567 "))
     }
 
     @Test
