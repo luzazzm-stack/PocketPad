@@ -25,7 +25,7 @@ That's it. From then on the laptop can install PocketPad builds directly.
 ## Playing (once the app is installed)
 
 1. On the laptop, start **PocketPad Link** — it prints something like:
-   `host=192.168.1.89  tcp=46822  token=d3125b0a`
+   `host=192.168.1.89  tcp=46822  token=d3125b0a94c7e21f`
 2. Make sure the phone is on the **same Wi-Fi** as the laptop
    (or connected to the laptop's Mobile Hotspot)
 3. Open **PocketPad** on the phone, type the host and the code, tap **Connect**

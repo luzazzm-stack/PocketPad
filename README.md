@@ -58,7 +58,7 @@ Double-click the PocketPad icon on your desktop. This window opens:
 ![The PocketPad for PC window showing the PC address, the code, and a QR code](docs/images/pc-app.png)
 
 - The **amber number** is your PC address
-- The **pink code** is your PC's pairing code — it stays the same
+- The **pink code** is your PC's pairing code — it stays the same until you press **reset** next to it
 - The **QR code** is the shortcut that skips typing
 
 Keep this window open while you play. Closing it just tucks it away next to the
@@ -162,7 +162,7 @@ guide inside the app.
 | Problem | Fix |
 |---|---|
 | Connect fails | Same Wi-Fi on both? PC window open? Scan the QR — it can't mistype |
-| "Code has expired" | Scan the QR again — the code stays the same from then on |
+| "Code has expired" | Scan the QR again. You see this once after updating the PC app (the code is now longer), or after a **reset** |
 | Never connects on hotel / café / guest Wi-Fi | Those networks block devices from seeing each other. Use your phone's hotspot instead |
 | Game doesn't react | Connect first, *then* start the game. Already running? Restart it |
 | Delay is orange | Move closer to the router, or use the PC's hotspot |

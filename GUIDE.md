@@ -61,7 +61,7 @@ You'll see this window. Keep it open while you play:
 
 ![The phone connect screen with the address and code boxes and the QR button](docs/images/phone-connect.png)
 
-**No camera, or the QR won't scan?** Type the **amber number** from the PC into **PC address** and the **pink code** into **Code**, then tap **Connect**.
+**No camera, or the QR won't scan?** Type the **amber number** from the PC into **PC address** and the **pink code** into **Code** (the gaps are optional), then tap **Connect**.
 
 When it works, the PC window turns **green** and shows your phone's name.
 
@@ -100,7 +100,7 @@ The cable is the steadiest connection, and several phones can be plugged in at o
 |---|---|
 | **"Couldn't find the PC"** | Check the PC app is open, and that both are on the **same Wi-Fi**. Then scan the QR again. |
 | **It never connects on hotel, café, airport or office guest Wi-Fi** | Those networks block devices from talking to each other. Turn on your **phone's hotspot** and connect the PC to it. |
-| **"That code has expired"** | Scan the QR on the PC again. The code stays the same from then on. |
+| **"That code has expired"** | Scan the QR on the PC again. You see this once after updating the PC app (the code is now longer), or after pressing **reset** next to it. |
 | **The game doesn't react** | Connect first, then start the game. If the game was already open, restart it. |
 | **The delay number is orange or red** | Move closer to the Wi-Fi router. |
 | **It disconnects by itself** | On the phone: Settings → Apps → PocketPad → Battery → **Unrestricted** (or turn off battery optimisation). |

@@ -79,7 +79,7 @@ public partial class MainWindow : Window
 
         var ip = LinkSession.PrimaryIPv4();
         AddrText.Text = ip.ToString();
-        CodeText.Text = _session.Token;
+        CodeText.Text = PairingCode.Grouped(_session.Token);
         var qr = MakeQr(_session.PairingUri(ip));
         QrImage.Source = qr;
         QrImageSmall.Source = qr;
@@ -146,6 +146,30 @@ public partial class MainWindow : Window
                     "\n\nClose and reopen the app to restart it.",
                     "PocketPad", MessageBoxButton.OK, MessageBoxImage.Warning));
         }
+    }
+
+    private void ResetCode()
+    {
+        if (_session is null) return;
+        var answer = MessageBox.Show(this,
+            "Make a new pairing code?\n\n" +
+            "Phones paired with the old code have to scan the QR code again. " +
+            "Connected phones are disconnected.",
+            "PocketPad", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes) return;
+
+        var code = PairingCode.Generate();
+        if (!PairingCode.TrySave(code))
+        {
+            MessageBox.Show(this, "The new code could not be saved, so the old one stays.",
+                "PocketPad", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        _session.ResetToken(code);
+        CodeText.Text = PairingCode.Grouped(code);
+        var qr = MakeQr(_session.PairingUri(LinkSession.PrimaryIPv4()));
+        QrImage.Source = qr;
+        QrImageSmall.Source = qr;
     }
 
     // ================= UI plumbing =================
@@ -321,7 +345,8 @@ public partial class MainWindow : Window
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void OnCloseToTray(object sender, RoutedEventArgs e) => Close();
     private void OnCopyAddr(object sender, RoutedEventArgs e) => Clipboard.SetText(AddrText.Text);
-    private void OnCopyCode(object sender, RoutedEventArgs e) => Clipboard.SetText(CodeText.Text);
+    private void OnCopyCode(object sender, RoutedEventArgs e) => Clipboard.SetText(_session!.Token);
+    private void OnNewCode(object sender, RoutedEventArgs e) => ResetCode();
     private void OnDisconnectPhone(object sender, RoutedEventArgs e) => _session?.DisconnectPhones();
 
     private void OnGetDriver(object sender, RoutedEventArgs e) =>

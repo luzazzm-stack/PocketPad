@@ -97,7 +97,20 @@ On mode switch the sender emits one neutral packet of the mode it is *leaving*
 | bye     | either     | `{"t":"bye"}` graceful disconnect |
 
 Disconnect = TCP close or 5 s without state packets → PC releases that player's
-virtual pad.
+virtual pad and frees the slot. The phone likewise treats 5 s without anything
+from the PC on the control channel (it gets a pong every second) as a lost link.
+
+Limits the PC applies before it trusts a connection: a control line is at most
+4096 bytes, a valid `hello` must arrive within 5 s, and only a few connections
+from one address may be waiting for that at once (loopback is exempt).
+
+## Who the PC listens to
+
+State and mouse packets carry no secret, so the PC accepts them for a player
+slot only from the IP address that completed the handshake for that slot (any
+loopback address for a USB phone; IPv4-mapped IPv6 counts as IPv4). Packets for
+an empty slot are dropped. A phone must therefore send its packets from the same
+address as its control connection, which it does when both go to the same host.
 
 ## Multiplayer
 
@@ -109,10 +122,19 @@ both ends.
 
 ## Pairing QR code
 
-PC app displays a QR encoding: `pocketpad://pair?host=<ip>&tcp=46822&token=<8-char token>`
-The token is shown as text beside the QR for manual entry. The ship app creates
-it once and keeps it (`%LOCALAPPDATA%PocketPadpairing-code.txt`), so a paired
-phone stays paired across PC restarts; dev tools may still use a per-launch one.
+PC app displays a QR encoding: `pocketpad://pair?host=<ip>&tcp=46822&token=<token>`
+The token is 16 lowercase hex digits (64 bits), shown beside the QR in blocks of
+four for manual entry. Spaces, dashes and capitals in a typed code are ignored:
+the phone strips them before the hello and the discovery fingerprint, and the PC
+also ignores them in the hello. The ship app creates the token once and keeps it
+(`%LOCALAPPDATA%\PocketPad\pairing-code.txt`), so a paired phone stays paired
+across PC restarts until the user resets the code; dev tools may still use a
+per-launch one.
+
+Earlier versions used 8 hex digits, which the discovery fingerprint gives away.
+The PC replaces such a saved code at its next start, so those phones get
+`reject`/`token` once and have to scan the new QR. The phone does not care about
+the token's length, so any phone version pairs with any PC version.
 
 ## USB — adb reverse, TCP 46822 + TCP 46823
 

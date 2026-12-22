@@ -73,9 +73,13 @@
                 <TextBlock Text="CODE" Style="{StaticResource FieldLabel}"/>
                 <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                     <TextBlock x:Name="CodeText" Text="—" FontFamily="{StaticResource Mono}"
-                               FontSize="30" FontWeight="Bold" Foreground="{StaticResource CodeColor}"/>
+                               FontSize="22" FontWeight="Bold" Foreground="{StaticResource CodeColor}"
+                               VerticalAlignment="Center"/>
                     <Button Content="copy" Style="{StaticResource GhostButton}" Margin="12,0,0,0"
                             VerticalAlignment="Center" Click="OnCopyCode"/>
+                    <Button Content="reset" Style="{StaticResource GhostButton}" Margin="6,0,0,0"
+                            VerticalAlignment="Center" Click="OnNewCode"
+                            ToolTip="Make a new pairing code; paired phones must scan the QR again"/>
                 </StackPanel>
 
                 <Border Background="{StaticResource PanelSoft}" CornerRadius="10"

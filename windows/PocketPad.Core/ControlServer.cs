@@ -22,8 +22,17 @@ public sealed class ControlServer : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    /// <summary>Longest control line accepted; real messages are well under 200 bytes.</summary>
+    private const int MaxLineBytes = 4096;
+
+    // Connections that have not finished their hello. Loopback (USB) is not counted,
+    // so nothing on the network can crowd out a plugged-in phone.
+    private const int MaxPending = 16;
+    private const int MaxPendingPerHost = 4;
+
+    private readonly Dictionary<IPAddress, int> _pending = new();
     private readonly TcpListener _listener;
-    private readonly string _token;
+    private volatile string _token;
     private readonly TcpClient?[] _slots = new TcpClient?[StatePacket.MaxPlayers];
     private readonly object _slotLock = new();
 
@@ -36,10 +45,20 @@ public sealed class ControlServer : IDisposable
     /// <summary>A phone reported its measured round-trip: (player, ms).</summary>
     public event Action<int, int>? LatencyReported;
 
-    public ControlServer(string token, int port = DefaultPort)
+    /// <summary>The pairing code a Wi-Fi phone must present; applies to new connections.</summary>
+    public string Token { set => _token = value; }
+
+    /// <summary>How long a new connection has to send a complete hello.</summary>
+    public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The port actually bound (useful when constructed with port 0).</summary>
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    /// <param name="address">Local address to listen on; all interfaces when null.</param>
+    public ControlServer(string token, int port = DefaultPort, IPAddress? address = null)
     {
         _token = token;
-        _listener = new TcpListener(IPAddress.Any, port);
+        _listener = new TcpListener(address ?? IPAddress.Any, port);
         // Bind here, not in RunAsync, so a port clash throws SocketException
         // from the constructor exactly as UdpStateListener's does. While the
         // bind was deferred, a taken TCP port left a fully constructed session
@@ -78,13 +97,23 @@ public sealed class ControlServer : IDisposable
         client.NoDelay = true;
         var remote = (IPEndPoint)client.Client.RemoteEndPoint!;
         var stream = client.GetStream();
-        using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, leaveOpen: true);
+        var reader = new LineReader(stream, MaxLineBytes);
+        if (!TryAdmit(remote.Address))
+            return;
+        bool pending = true;
 
         int player = -1;
         try
         {
             // ---- handshake ----
-            var hello = await ReadMsgAsync(reader, ct).ConfigureAwait(false);
+            Msg? hello;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                deadline.CancelAfter(HandshakeTimeout);
+                hello = await ReadMsgAsync(reader, deadline.Token).ConfigureAwait(false);
+            }
+            Release(remote.Address);
+            pending = false;
             if (hello is null || hello.T != "hello")
                 return;
 
@@ -95,7 +124,8 @@ public sealed class ControlServer : IDisposable
             }
             // A phone on the USB cable arrives through adb reverse, i.e. from this PC's own
             // loopback: being plugged in is the pairing, so it needs no code.
-            if (hello.Token != _token && !IPAddress.IsLoopback(remote.Address))
+            if (PairingCode.Normalize(hello.Token) != PairingCode.Normalize(_token)
+                && !IPAddress.IsLoopback(remote.Address))
             {
                 await SendAsync(stream, new Msg { T = "reject", Reason = "token" }, ct).ConfigureAwait(false);
                 return;
@@ -134,11 +164,38 @@ public sealed class ControlServer : IDisposable
         }
         finally
         {
+            if (pending)
+                Release(remote.Address);
             if (player >= 0)
             {
                 lock (_slotLock) { _slots[player] = null; }
                 ClientDisconnected?.Invoke(player);
             }
+        }
+    }
+
+    /// <summary>Count a connection that has yet to say hello; false when there are too many.</summary>
+    internal bool TryAdmit(IPAddress host)
+    {
+        if (IPAddress.IsLoopback(host)) return true;
+        lock (_pending)
+        {
+            _pending.TryGetValue(host, out int mine);
+            if (mine >= MaxPendingPerHost || _pending.Values.Sum() >= MaxPending) return false;
+            _pending[host] = mine + 1;
+            return true;
+        }
+    }
+
+    /// <summary>A connection counted by <see cref="TryAdmit"/> finished or failed its hello.</summary>
+    internal void Release(IPAddress host)
+    {
+        if (IPAddress.IsLoopback(host)) return;
+        lock (_pending)
+        {
+            if (!_pending.TryGetValue(host, out int mine)) return;
+            if (mine <= 1) _pending.Remove(host);
+            else _pending[host] = mine - 1;
         }
     }
 
@@ -155,7 +212,7 @@ public sealed class ControlServer : IDisposable
         }
     }
 
-    private static async Task<Msg?> ReadMsgAsync(StreamReader reader, CancellationToken ct)
+    private static async Task<Msg?> ReadMsgAsync(LineReader reader, CancellationToken ct)
     {
         var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
         if (line is null) return null;

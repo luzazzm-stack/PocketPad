@@ -40,31 +40,60 @@ public static class Discovery
 /// The PC's pairing code, kept on disk so a phone that paired once can
 /// reconnect after the PC app (or the PC) restarts — even if the PC's
 /// address changed, via <see cref="Discovery"/>.
+///
+/// Discovery broadcasts 32 bits of the code's hash, so the code must be long
+/// enough that guessing it offline is hopeless and the candidates left over are
+/// far too many to try against the PC. 16 hex digits is 64 bits.
 /// </summary>
 public static class PairingCode
 {
-    private static string FilePath => Path.Combine(
+    public const int Length = 16;
+
+    private static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PocketPad", "pairing-code.txt");
 
-    public static string LoadOrCreate()
+    public static string Generate() => RandomNumberGenerator.GetHexString(Length, lowercase: true);
+
+    /// <summary>A code as typed by hand: spaces, dashes and capitals do not matter.</summary>
+    public static string Normalize(string? typed) =>
+        new string((typed ?? "").Where(c => c != '-' && !char.IsWhiteSpace(c)).ToArray()).ToLowerInvariant();
+
+    /// <summary>Blocks of four, easier to read off the screen and type.</summary>
+    public static string Grouped(string code) =>
+        string.Join(" ", code.Chunk(4).Select(c => new string(c)));
+
+    /// <summary>
+    /// The saved code, or a new one. The 8-digit codes of earlier versions are
+    /// replaced: they can be worked out from a phone's discovery broadcast, so
+    /// a phone paired with one has to pair again.
+    /// </summary>
+    public static string LoadOrCreate(string? path = null)
     {
         try
         {
-            var existing = File.ReadAllText(FilePath).Trim();
-            if (existing.Length == 8 && existing.All(Uri.IsHexDigit)) return existing.ToLowerInvariant();
+            var existing = File.ReadAllText(path ?? DefaultPath).Trim();
+            if (existing.Length == Length && existing.All(Uri.IsHexDigit)) return existing.ToLowerInvariant();
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
 
-        var code = RandomNumberGenerator.GetHexString(8, lowercase: true);
+        var code = Generate();
+        TrySave(code, path); // if it fails the code is still usable for this launch
+        return code;
+    }
+
+    /// <summary>Remember <paramref name="code"/> for later launches; false if it could not be written.</summary>
+    public static bool TrySave(string code, string? path = null)
+    {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, code);
+            path ??= DefaultPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, code);
+            return true;
         }
-        catch (IOException) { /* still usable for this launch */ }
-        catch (UnauthorizedAccessException) { }
-        return code;
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 }

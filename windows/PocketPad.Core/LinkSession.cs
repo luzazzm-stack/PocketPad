@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using Nefarius.ViGEm.Client;
 using Nefarius.ViGEm.Client.Targets;
 using Nefarius.ViGEm.Client.Targets.Xbox360;
@@ -36,7 +35,7 @@ public sealed class LinkSession : IDisposable
     /// Pairing token. Random per session unless the caller passes a persisted
     /// one (the ship app does — see <see cref="PairingCode"/>).
     /// </summary>
-    public string Token { get; }
+    public string Token { get; private set; }
 
     /// <summary>Phone connected: (player, device name, remote address).</summary>
     public event Action<int, string, IPEndPoint>? PhoneConnected;
@@ -69,7 +68,7 @@ public sealed class LinkSession : IDisposable
             throw new DriverMissingException(e);
         }
 
-        Token = token ?? RandomNumberGenerator.GetHexString(8, lowercase: true);
+        Token = token ?? PairingCode.Generate();
 
         // Both listeners bind in their constructors, so either can throw
         // SocketException on a port clash. A faulting constructor hands the
@@ -158,6 +157,18 @@ public sealed class LinkSession : IDisposable
     public Task RunAsync() =>
         Task.WhenAll(_control.RunAsync(_cts.Token), _udp.RunAsync(_cts.Token),
             _stream.RunAsync(_cts.Token), _usb.RunAsync(_cts.Token));
+
+    /// <summary>
+    /// Switch to a new pairing code and drop every connected phone, so nothing
+    /// paired with the old one stays on. The caller persists it.
+    /// </summary>
+    public void ResetToken(string token)
+    {
+        Token = token;
+        _control.Token = token;
+        _udp.DiscoveryFingerprint = Discovery.Fingerprint(token);
+        _control.DisconnectAll();
+    }
 
     /// <summary>Kick every connected phone off (the UI's Disconnect button).</summary>
     public void DisconnectPhones() => _control.DisconnectAll();
