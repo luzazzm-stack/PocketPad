@@ -358,10 +358,27 @@ public partial class MainWindow : Window
 
     // ================= button handlers =================
 
+    /// <summary>
+    /// Clipboard.SetText throws while another program holds the clipboard open,
+    /// and an exception escaping a click handler ends the app - and every pad.
+    /// </summary>
+    private void Copy(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            MessageBox.Show(this, "Couldn't copy - another program is using the clipboard. Try again.",
+                "PocketPad", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void OnCloseToTray(object sender, RoutedEventArgs e) => Close();
-    private void OnCopyAddr(object sender, RoutedEventArgs e) => Clipboard.SetText(AddrText.Text);
-    private void OnCopyCode(object sender, RoutedEventArgs e) => Clipboard.SetText(_session!.Token);
+    private void OnCopyAddr(object sender, RoutedEventArgs e) => Copy(AddrText.Text);
+    private void OnCopyCode(object sender, RoutedEventArgs e) => Copy(_session!.Token);
     private void OnNewCode(object sender, RoutedEventArgs e) => ResetCode();
     private void OnDisconnectPhone(object sender, RoutedEventArgs e) => _session?.DisconnectPhones();
 
