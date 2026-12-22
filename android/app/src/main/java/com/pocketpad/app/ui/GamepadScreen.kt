@@ -330,9 +330,13 @@ fun GamepadScreen(
                         fun taken(id: PointerId) =
                             id == dpadPointer || id == lStickPointer || id == rStickPointer
 
+                        // Only a finger that has just landed can be captured. A
+                        // thumb holding a button that rolls into a stick's margin
+                        // would otherwise let go of the button and turn the camera.
                         fun claimFor(zone: Rect): PointerId? = down.firstOrNull { ch ->
                             val p = boxOrigin + ch.position
-                            !taken(ch.id) &&
+                            !ch.previousPressed &&
+                                !taken(ch.id) &&
                                 zone.width > 0f &&
                                 zone.inflate(analogSlopPx).contains(p) &&
                                 !overButton(p)
