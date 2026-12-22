@@ -248,14 +248,10 @@ public sealed class LinkSession : IDisposable
     private void Submit(StatePacket s)
     {
         int player = s.Player;
+        if (Environment.TickCount64 < _retryAtMs[player]) return; // failed just now
         try
         {
-            if (_pads[player] is null)
-            {
-                if (Environment.TickCount64 < _retryAtMs[player]) return;
-                _pads[player] = CreatePad();
-            }
-            ApplyState(_pads[player]!, s);
+            ApplyState(_pads[player] ??= CreatePad(), s);
         }
         catch (Exception e)
         {
