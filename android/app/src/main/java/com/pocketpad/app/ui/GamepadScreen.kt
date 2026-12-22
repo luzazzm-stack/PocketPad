@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pocketpad.app.haptics.LocalHaptics
@@ -283,6 +284,7 @@ fun GamepadScreen(
                 var dpadPointer: PointerId? = null
                 var lStickPointer: PointerId? = null
                 var rStickPointer: PointerId? = null
+                val fingers = ChipFingers()
 
                 // A touch sitting on a real button belongs to that button and
                 // never to a stick or the cross. Controls can be dragged on top
@@ -317,7 +319,9 @@ fun GamepadScreen(
                         // registered as whatever control sits under it, and a
                         // press on that control could toggle the stick or open
                         // Settings.
-                        val down = event.changes.filter { it.pressed && !it.isConsumed }
+                        val down = event.changes.filter {
+                            fingers.isForPad(it.id, it.pressed, !it.previousPressed, it.isConsumed)
+                        }
 
                         // ---- analog captures ----
                         // Whichever pointer lands on a stick or the cross OWNS
@@ -791,13 +795,13 @@ private fun StickChip(on: Boolean, onToggle: () -> Unit) {
                         // Release-inside, like the gear: a thumb brushing the
                         // top bar must not flip a control away mid-fight.
                         val down = awaitFirstDown()
+                        // Small targets get an enlarged touch area; a touch out
+                        // there belongs to the pad control underneath.
+                        if (!isInside(down.position, size)) continue
                         down.consume()
                         val up = waitForUpOrCancellation() ?: continue
                         up.consume()
-                        val p = up.position
-                        if (p.x >= 0f && p.y >= 0f &&
-                            p.x <= size.width && p.y <= size.height
-                        ) onToggle()
+                        if (isInside(up.position, size)) onToggle()
                     }
                 }
             },
@@ -811,6 +815,9 @@ private fun StickChip(on: Boolean, onToggle: () -> Unit) {
         )
     }
 }
+
+private fun isInside(p: Offset, size: IntSize): Boolean =
+    p.x >= 0f && p.y >= 0f && p.x <= size.width && p.y <= size.height
 
 @Composable
 private fun GearChip(onClick: () -> Unit) {
@@ -826,13 +833,11 @@ private fun GearChip(onClick: () -> Unit) {
                         // thumb brushing the top bar mid-game would otherwise
                         // swap the pad for Settings with no way to back out.
                         val down = awaitFirstDown()
+                        if (!isInside(down.position, size)) continue
                         down.consume()
                         val up = waitForUpOrCancellation() ?: continue
                         up.consume()
-                        val p = up.position
-                        if (p.x >= 0f && p.y >= 0f &&
-                            p.x <= size.width && p.y <= size.height
-                        ) onClick()
+                        if (isInside(up.position, size)) onClick()
                     }
                 }
             },
