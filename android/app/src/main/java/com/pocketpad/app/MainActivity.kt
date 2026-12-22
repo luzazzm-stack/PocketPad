@@ -126,9 +126,10 @@ class MainActivity : ComponentActivity() {
                 val store = remember { SettingsStore(prefs) }
                 var settings by remember { mutableStateOf(store.load()) }
 
-                // Keep the vibrator power in step with the setting.
+                // Keep the vibrator in step with the settings. Off means zero power,
+                // so no screen can buzz by forgetting to check the switch.
                 androidx.compose.runtime.SideEffect {
-                    haptics.percent = settings.hapticPercent
+                    haptics.percent = if (settings.haptics) settings.hapticPercent else 0
                 }
 
                 fun updateSettings(s: AppSettings) {
