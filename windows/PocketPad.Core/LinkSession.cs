@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Nefarius.ViGEm.Client;
+using Nefarius.ViGEm.Client.Exceptions;
 using Nefarius.ViGEm.Client.Targets;
 using Nefarius.ViGEm.Client.Targets.Xbox360;
 
@@ -19,8 +21,12 @@ public sealed class LinkSession : IDisposable
     public sealed class DriverMissingException(Exception inner)
         : Exception("The ViGEm bus driver is not installed.", inner);
 
-    private readonly ViGEmClient _vigem;
+    private ViGEmClient _vigem;
     private readonly IXbox360Controller?[] _pads = new IXbox360Controller?[StatePacket.MaxPlayers];
+    // _joined, _retryAtMs and _disposed are guarded by _padLock, like _pads.
+    private readonly bool[] _joined = new bool[StatePacket.MaxPlayers];
+    private readonly long[] _retryAtMs = new long[StatePacket.MaxPlayers];
+    private bool _disposed;
     private readonly object _padLock = new();
     private readonly ControlServer _control;
     private readonly UdpStateListener _udp;
@@ -84,8 +90,7 @@ public sealed class LinkSession : IDisposable
             // Player 0's pad stays alive for the whole session so a game launched
             // before the phone connects still finds a controller. Pads 1-3 are
             // created when their phone joins and released when it leaves.
-            pad0 = _vigem.CreateXbox360Controller();
-            pad0.Connect();
+            pad0 = CreatePad();
 
             control = new ControlServer(Token);
             udp = new UdpStateListener(discoveryFingerprint: Discovery.Fingerprint(Token));
@@ -106,15 +111,14 @@ public sealed class LinkSession : IDisposable
         _udp = udp;
         _stream = stream;
 
+        _control.StateSilence = _udp.Silence;
         _control.ClientConnected += (player, name, ep) =>
         {
             lock (_padLock)
             {
-                if (_pads[player] is null)
-                {
-                    _pads[player] = _vigem.CreateXbox360Controller();
-                    _pads[player]!.Connect();
-                }
+                if (_disposed) return;
+                _pads[player] ??= CreatePad(); // throws: this phone never joined
+                _joined[player] = true;
             }
             _udp.Bind(player, ep.Address);
             Interlocked.Increment(ref _phoneCount);
@@ -126,15 +130,11 @@ public sealed class LinkSession : IDisposable
             _udp.Unbind(player);
             lock (_padLock)
             {
-                if (_pads[player] is { } pad)
-                {
-                    ApplyState(pad, new StatePacket(0, PadButtons.None, Dpad.Neutral, 0, 0, 0, 0));
-                    if (player != 0) // player 0's pad survives for relaunch-free reconnects
-                    {
-                        pad.Disconnect();
-                        _pads[player] = null;
-                    }
-                }
+                // A phone whose pad could not be created is also reported here;
+                // it was never counted and owns nothing.
+                if (!_joined[player]) return;
+                _joined[player] = false;
+                ReleasePad(player);
             }
             _mouse.ReleaseAll();
             var remaining = Interlocked.Decrement(ref _phoneCount);
@@ -146,7 +146,7 @@ public sealed class LinkSession : IDisposable
         {
             lock (_padLock)
             {
-                if (_pads[state.Player] is { } pad) ApplyState(pad, state);
+                if (_joined[state.Player]) Submit(state);
             }
             Interlocked.Increment(ref _packets);
         };
@@ -155,8 +155,28 @@ public sealed class LinkSession : IDisposable
 
     /// <summary>Start both servers. Returns the running task (faults on fatal errors).</summary>
     public Task RunAsync() =>
-        Task.WhenAll(_control.RunAsync(_cts.Token), _udp.RunAsync(_cts.Token),
+        StopAllOnFirstFault(_cts, _control.RunAsync(_cts.Token), _udp.RunAsync(_cts.Token),
             _stream.RunAsync(_cts.Token), _usb.RunAsync(_cts.Token));
+
+    /// <summary>
+    /// Task.WhenAll waits for every loop, and the healthy ones run until quit, so
+    /// one dead server would never be reported. This stops the rest and faults as
+    /// soon as any loop does. A loop that merely ends (no adb) is not a fault.
+    /// </summary>
+    internal static async Task StopAllOnFirstFault(CancellationTokenSource stop, params Task[] loops)
+    {
+        var running = loops.ToList();
+        while (running.Count > 0)
+        {
+            var done = await Task.WhenAny(running).ConfigureAwait(false);
+            running.Remove(done);
+            if (done.IsFaulted)
+            {
+                stop.Cancel();
+                await done.ConfigureAwait(false); // rethrows
+            }
+        }
+    }
 
     /// <summary>
     /// Switch to a new pairing code and drop every connected phone, so nothing
@@ -211,6 +231,79 @@ public sealed class LinkSession : IDisposable
     public string PairingUri(IPAddress host) =>
         $"pocketpad://pair?host={host}&tcp={ControlServer.DefaultPort}&token={Token}";
 
+    /// <summary>A plugged-in virtual pad that sends only when told to.</summary>
+    private IXbox360Controller CreatePad()
+    {
+        var pad = _vigem.CreateXbox360Controller();
+        // On by default, which makes every Set* call its own driver report: a game
+        // could poll between them and read a state the player never made.
+        pad.AutoSubmitReport = false;
+        pad.Connect();
+        return pad;
+    }
+
+    /// <summary>Apply one packet; a pad the driver no longer accepts is recreated. Holds _padLock.</summary>
+    private void Submit(StatePacket s)
+    {
+        int player = s.Player;
+        try
+        {
+            if (_pads[player] is null)
+            {
+                if (Environment.TickCount64 < _retryAtMs[player]) return;
+                _pads[player] = CreatePad();
+            }
+            ApplyState(_pads[player]!, s);
+        }
+        catch (Exception e)
+        {
+            Trace.TraceError($"PocketPad: virtual pad {player + 1} failed, recreating it: {e}");
+            _retryAtMs[player] = Environment.TickCount64 + 1000;
+            if (e is VigemBusInvalidHandleException) ReopenDriver();
+            else DropPad(player);
+        }
+    }
+
+    /// <summary>The bus handle died: every pad went with it. Holds _padLock.</summary>
+    private void ReopenDriver()
+    {
+        ViGEmClient fresh;
+        try { fresh = new ViGEmClient(); }
+        catch (Exception e)
+        {
+            Trace.TraceError($"PocketPad: the ViGEm driver cannot be reopened: {e.Message}");
+            return; // the next packet tries again
+        }
+        for (int i = 0; i < _pads.Length; i++) DropPad(i); // each comes back with its next packet
+        _vigem.Dispose();
+        _vigem = fresh;
+    }
+
+    /// <summary>Let go of everything a leaving phone held. Holds _padLock.</summary>
+    private void ReleasePad(int player)
+    {
+        if (_pads[player] is not { } pad) return;
+        if (player != 0) // player 0's pad survives for relaunch-free reconnects
+        {
+            DropPad(player); // unplugging releases everything
+            return;
+        }
+        try { ApplyState(pad, new StatePacket(0, PadButtons.None, Dpad.Neutral, 0, 0, 0, 0)); }
+        catch (Exception e)
+        {
+            Trace.TraceError($"PocketPad: virtual pad 1 failed: {e}");
+            DropPad(player);
+        }
+    }
+
+    private void DropPad(int player)
+    {
+        var pad = _pads[player];
+        _pads[player] = null;
+        try { pad?.Disconnect(); }
+        catch (Exception e) { Trace.TraceError($"PocketPad: could not unplug pad {player + 1}: {e.Message}"); }
+    }
+
     private static void ApplyState(IXbox360Controller pad, StatePacket s)
     {
         var b = s.Buttons;
@@ -258,9 +351,11 @@ public sealed class LinkSession : IDisposable
         _cts.Cancel();
         lock (_padLock)
         {
-            foreach (var pad in _pads)
+            _disposed = true;
+            for (int i = 0; i < _pads.Length; i++)
             {
-                try { pad?.Disconnect(); } catch (InvalidOperationException) { /* never connected */ }
+                _joined[i] = false;
+                DropPad(i);
             }
         }
         _control.Dispose();
