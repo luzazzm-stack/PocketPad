@@ -1,8 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// The signing key lives outside the repo (public repo: a committed key lets anyone sign a fake update).
+// POCKETPAD_SIGNING = path of a properties file with storeFile (relative to it), storePassword, keyAlias, keyPassword.
+// Without it, builds are signed with this machine's own debug key and can't update an installed release.
+val signingFile = file(System.getenv("POCKETPAD_SIGNING") ?: "${System.getProperty("user.home")}/.local/secrets/android-signing/pocketpad.properties")
+val signingProps = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use { load(it) } }
 
 android {
     namespace = "com.pocketpad.app"
@@ -17,15 +25,11 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            // Checked in on purpose. Without one stable key, every update fails
-            // to install over the previous build with INSTALL_FAILED_UPDATE_
-            // INCOMPATIBLE and the user has to uninstall, losing their layout
-            // and settings. For a private hobby repo that trade is worth it.
-            storeFile = rootProject.file("../keystore/pocketpad.jks")
-            storePassword = "pocketpad"
-            keyAlias = "pocketpad"
-            keyPassword = "pocketpad"
+        if (signingFile.exists()) create("release") {
+            storeFile = signingFile.resolveSibling(signingProps.getProperty("storeFile"))
+            storePassword = signingProps.getProperty("storePassword")
+            keyAlias = signingProps.getProperty("keyAlias")
+            keyPassword = signingProps.getProperty("keyPassword")
         }
     }
 
@@ -33,12 +37,12 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
             // Same key as release, so a development build installs straight over
             // a released one instead of demanding an uninstall.
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {

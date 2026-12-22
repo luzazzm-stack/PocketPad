@@ -27,3 +27,7 @@ Desktop.ini
 
 # retired dev deployment (superseded by the installer)
 PocketPad-PC/
+
+# Signing keys never belong in the repo
+*.jks
+*.keystore

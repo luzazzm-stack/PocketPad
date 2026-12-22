@@ -92,11 +92,14 @@ upgrades in place (same AppId). Phones: install the new APK over the old one.
 
 ## ⚠ Gotchas learned the hard way
 
-- **Ship the release APK, not the debug one.** `keystore\pocketpad.jks` is
-  checked in and both build types sign with it, so any build from any machine
-  installs *over* the previous one and keeps the player's layout. That is the
-  whole reason the key is in the repo. Building with a throwaway debug key
-  again would force an uninstall, wiping their settings.
+- **Ship the release APK, signed with the private key.** The key is not in the
+  repo (it is public, and with a committed key anyone could sign a fake
+  update). The build reads it from
+  `~/.local/secrets/android-signing/pocketpad.properties`, or from the path in
+  `POCKETPAD_SIGNING`. On a machine without it, debug builds use that machine's
+  own debug key and the release APK is unsigned: neither installs over a
+  released one. Keep a second copy of the key: without it no update can ever
+  be installed over the app, and players would lose their layout.
 - **The PC app requests administrator** (`windows\PocketPad.App\app.manifest`).
   Mouse mode injects input with `SendInput`, which UIPI blocks from a
   medium-integrity process whenever an elevated window has focus — minimise
