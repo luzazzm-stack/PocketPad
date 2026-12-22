@@ -42,6 +42,16 @@ public partial class App : System.Windows.Application
                 wake.Set(); // tell the running instance to show its window
             }
             catch (WaitHandleCannotBeOpenedException) { /* races app shutdown; nothing to do */ }
+            catch (UnauthorizedAccessException)
+            {
+                // Running under another account: its window cannot be raised
+                // from here. Say so, unless nobody asked for a window.
+                if (!e.Args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase)))
+                    System.Windows.MessageBox.Show(
+                        "PocketPad is already running under another Windows account.",
+                        "PocketPad", System.Windows.MessageBoxButton.OK,
+                        System.Windows.MessageBoxImage.Information);
+            }
             Shutdown();
             return;
         }
