@@ -31,3 +31,6 @@ PocketPad-PC/
 # Signing keys never belong in the repo
 *.jks
 *.keystore
+# TV build output
+tv/app/build/
+tv/pocketpad-tv
