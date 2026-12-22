@@ -2,7 +2,7 @@
 ; Build with installer\build-installer.ps1 (publishes the app, then compiles this).
 
 #define AppName "PocketPad for PC"
-#define AppVersion "0.7.2"
+#define AppVersion "0.8.0"
 #define AppExe "PocketPad for PC.exe"
 
 [Setup]
