@@ -102,7 +102,7 @@ public sealed class ControlServer : IDisposable
 
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
-        using var _ = client;
+        using var owned = client; // not "_": that name is needed for a discard below
         client.NoDelay = true;
         var remote = (IPEndPoint)client.Client.RemoteEndPoint!;
         var stream = client.GetStream();
