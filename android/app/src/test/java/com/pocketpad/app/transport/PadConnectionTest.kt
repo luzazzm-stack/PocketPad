@@ -8,6 +8,8 @@ import com.pocketpad.app.protocol.PadState
 import com.pocketpad.app.protocol.StatePacket
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -19,6 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
@@ -35,6 +38,9 @@ class PadConnectionTest {
     private lateinit var udp: DatagramSocket
     private lateinit var conn: PadConnection
     private val connected = CountDownLatch(1)
+
+    /** Counted down when the stand-in PC sees the phone hang up. */
+    private val hungUp = CountDownLatch(1)
 
     @Before
     fun setUp() {
@@ -57,6 +63,7 @@ class PadConnectionTest {
                     if (reader.readLine() == null) break
                 }
             }
+            hungUp.countDown()
         }
 
         conn = PadConnection("127.0.0.1", "tok", "test-phone", tcpPort = tcp.localPort)
@@ -66,6 +73,7 @@ class PadConnectionTest {
 
     @After
     fun tearDown() {
+        conn.close()
         runCatching { udp.close() }
         runCatching { tcp.close() }
     }
@@ -184,6 +192,80 @@ class PadConnectionTest {
         val trace = collectMouse(400)
         // Opening a game from the desktop depends on this one.
         assertEquals(2, trace.pressCount(MouseButtons.LEFT))
+    }
+
+    @Test
+    fun `close hangs up, which frees the player slot`() {
+        conn.close()
+        assertTrue("the PC never saw the phone leave", hungUp.await(3, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `a PC that goes silent ends the connection`() {
+        withPc(welcome = """{"t":"welcome","v":1,"udp":${udp.localPort},"player":0}""") { port ->
+            val gone = CountDownLatch(1)
+            val phone = PadConnection("127.0.0.1", "tok", "test-phone", port, linkTimeoutMs = 500)
+            phone.start { if (it is PadConnection.Event.Disconnected) gone.countDown() }
+            assertTrue("still 'connected' to a silent PC", gone.await(5, TimeUnit.SECONDS))
+            phone.close()
+        }
+    }
+
+    @Test
+    fun `a failed write ends the connection instead of crashing`() {
+        // The USB packet stream is reset under the sender while the control
+        // channel stays open: only the failed write can notice.
+        val stream = ServerSocket(0)
+        thread(isDaemon = true) {
+            runCatching {
+                val s = stream.accept()
+                s.setSoLinger(true, 0)
+                s.close()
+            }
+        }
+        val uncaught = AtomicReference<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught.set(e) }
+        try {
+            val welcome = """{"t":"welcome","v":1,"udp":1,"stream":${stream.localPort},"player":0}"""
+            withPc(welcome) { port ->
+                val gone = CountDownLatch(1)
+                val error = AtomicReference<String?>()
+                val phone = PadConnection("127.0.0.1", "tok", "test-phone", port, linkTimeoutMs = 30_000)
+                phone.start {
+                    if (it is PadConnection.Event.Disconnected) {
+                        error.set(it.error)
+                        gone.countDown()
+                    }
+                }
+                assertTrue("no Disconnected event", gone.await(5, TimeUnit.SECONDS))
+                assertNotNull("the screen needs a reason to show", error.get())
+                phone.close()
+            }
+            Thread.sleep(200)
+            assertNull("an exception escaped a sender coroutine", uncaught.get())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+            stream.close()
+        }
+    }
+
+    /** A stand-in PC that sends [welcome] and then says nothing, keeping the socket open. */
+    private fun withPc(welcome: String, block: (port: Int) -> Unit) {
+        ServerSocket(0).use { server ->
+            thread(isDaemon = true) {
+                runCatching {
+                    val s = server.accept()
+                    val reader = s.getInputStream().bufferedReader()
+                    reader.readLine()
+                    val w = s.getOutputStream().bufferedWriter()
+                    w.write(welcome + "\n")
+                    w.flush()
+                    while (reader.readLine() != null) { /* swallow pings, answer nothing */ }
+                }
+            }
+            block(server.localPort)
+        }
     }
 
     @Test

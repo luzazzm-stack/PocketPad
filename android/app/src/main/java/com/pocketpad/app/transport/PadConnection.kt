@@ -11,12 +11,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -36,6 +37,8 @@ class PadConnection(
     private val token: String,
     private val deviceName: String,
     private val tcpPort: Int = 46822,
+    /** The PC answers a ping every second, so this long without a line means the link is gone. */
+    private val linkTimeoutMs: Int = 5000,
 ) {
     sealed interface Event {
         data object Connected : Event
@@ -133,6 +136,14 @@ class PadConnection(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
 
+    /** The control socket; closing it is what unblocks the reader. */
+    @Volatile
+    private var control: Socket? = null
+
+    /** Why a sender loop gave up, for the Disconnected event. */
+    @Volatile
+    private var sendFailure: String? = null
+
     /** Connect and run until [close] or failure. Events land on [onEvent] (IO thread). */
     fun start(onEvent: (Event) -> Unit) {
         job = scope.launch {
@@ -141,9 +152,10 @@ class PadConnection(
             var usbStream: Socket? = null
             try {
                 // ---- TCP handshake ----
-                val s = Socket().also { socket = it }
+                val s = Socket().also { socket = it; control = it }
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress(host, tcpPort), 4000)
+                s.soTimeout = linkTimeoutMs
                 val reader = s.getInputStream().bufferedReader(Charsets.UTF_8)
                 val writer = s.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 val writeLock = Any() // ping loop + pong handler both write
@@ -152,7 +164,8 @@ class PadConnection(
                     put("t", "hello"); put("v", 1)
                     put("name", deviceName); put("token", token)
                 }
-                val reply = JSONObject(reader.readLine() ?: throw java.io.IOException("closed"))
+                val reply = JSONObject(reader.readLine() ?: throw IOException("closed"))
+                ensureActive() // close() may have been called while we waited
                 if (reply.getString("t") != "welcome") {
                     onEvent(Event.Rejected(reply.optString("reason", "unknown")))
                     return@launch
@@ -176,6 +189,14 @@ class PadConnection(
                 val addr = InetAddress.getByName(host)
                 val padBuf = ByteArray(StatePacket.SIZE)
                 val mouseBuf = ByteArray(MousePacket.SIZE)
+                // A write can fail long before the reader notices (cable pulled,
+                // Wi-Fi off). Left uncaught it would crash the app, so both
+                // writing loops end the connection through the reader instead.
+                fun linkFailed(e: IOException) {
+                    sendFailure = e.message ?: e.javaClass.simpleName
+                    runCatching { s.close() }
+                }
+
                 val senderJob = launch {
                     var seq = 0
                     var lastMode = Mode.PAD
@@ -192,7 +213,7 @@ class PadConnection(
                         seq = (seq + 1) and 0xFFFF
                     }
 
-                    while (isActive) {
+                    try { while (isActive) {
                         val m = mode.get()
                         if (m != lastMode) {
                             // Emit one neutral packet of the mode we're leaving so the
@@ -223,22 +244,24 @@ class PadConnection(
                                 seq, snapshot.copy(buttons = btns), player, mouseBuf))
                         }
                         delay(EdgePacer.SEND_PERIOD_MS)
-                    }
+                    } } catch (e: IOException) { linkFailed(e) }
                 }
 
                 // ---- ping loop (1 s) + pong reader for the latency meter ----
                 val pingJob = launch {
                     var id = 0L
-                    while (isActive) {
-                        synchronized(writeLock) {
-                            writer.sendJson {
-                                put("t", "ping"); put("id", id)
-                                put("ts", System.nanoTime() / 1_000_000)
+                    try {
+                        while (isActive) {
+                            synchronized(writeLock) {
+                                writer.sendJson {
+                                    put("t", "ping"); put("id", id)
+                                    put("ts", System.nanoTime() / 1_000_000)
+                                }
                             }
+                            id++
+                            delay(1000)
                         }
-                        id++
-                        delay(1000)
-                    }
+                    } catch (e: IOException) { linkFailed(e) }
                 }
                 try {
                     while (isActive) {
@@ -257,12 +280,18 @@ class PadConnection(
                         }
                     }
                 } finally {
+                    // Before joining: a write stuck on a dead link only returns
+                    // once its socket is closed.
+                    runCatching { usbStream?.close() }
+                    runCatching { s.close() }
                     senderJob.cancelAndJoin()
                     pingJob.cancelAndJoin()
                 }
-                onEvent(Event.Disconnected(null))
+                onEvent(Event.Disconnected(sendFailure))
             } catch (e: Exception) {
-                if (isActive) onEvent(Event.Disconnected(e.message ?: e.javaClass.simpleName))
+                if (isActive) {
+                    onEvent(Event.Disconnected(sendFailure ?: e.message ?: e.javaClass.simpleName))
+                }
             } finally {
                 udp?.close()
                 usbStream?.close()
@@ -271,9 +300,14 @@ class PadConnection(
         }
     }
 
-    suspend fun close() {
-        job?.cancelAndJoin()
-        withContext(Dispatchers.IO) { /* sockets closed in finally */ }
+    /**
+     * Drop the connection for good, freeing this phone's player slot on the PC.
+     * Safe from any thread, and before the connection is up.
+     */
+    fun close() {
+        job?.cancel()
+        // Cancelling cannot interrupt a blocking read; closing the socket does.
+        scope.launch { runCatching { control?.close() } }
     }
 
     companion object {
