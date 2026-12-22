@@ -39,7 +39,6 @@ import com.pocketpad.app.settings.AppSettings
 import com.pocketpad.app.transport.PadConnection
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 /** Pixels of vertical travel per wheel notch on the scroll strip. */
 private const val SCROLL_STEP = 28f
@@ -111,6 +110,7 @@ fun TrackpadScreen(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
                             var travel = 0f
+                            val carry = DeltaCarry()
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -121,10 +121,8 @@ fun TrackpadScreen(
                                 val d = change.positionChange()
                                 if (d != Offset.Zero) {
                                     travel += hypot(d.x, d.y)
-                                    connection.moveMouse(
-                                        (d.x * sensitivity).roundToInt(),
-                                        (d.y * sensitivity).roundToInt(),
-                                    )
+                                    val (mx, my) = carry.add(d.x * sensitivity, d.y * sensitivity)
+                                    connection.moveMouse(mx, my)
                                     change.consume()
                                 }
                             }
