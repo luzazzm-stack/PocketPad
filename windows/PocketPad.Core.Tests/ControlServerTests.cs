@@ -61,7 +61,48 @@ public class ControlServerTests
         new ControlServer(Token, port: 0, address: IPAddress.Loopback)
         {
             HandshakeTimeout = handshake ?? TimeSpan.FromSeconds(5),
+            StateTimeout = TimeSpan.FromMilliseconds(300),
         });
+
+    [Fact]
+    public async Task SilentPhone_IsDropped_AndItsSlotFreed()
+    {
+        using var server = Start();
+        var gone = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Control.ClientDisconnected += p => gone.TrySetResult(p);
+        server.Control.StateSilence = _ => TimeSpan.FromSeconds(1); // nothing arrives any more
+        using var client = await server.ConnectAsync();
+
+        await client.HelloAsync();
+        Assert.Contains("\"welcome\"", await client.ReadAsync());
+
+        Assert.Null(await client.ReadAsync());
+        Assert.Equal(0, await gone.Task.WaitAsync(Patience));
+    }
+
+    [Fact]
+    public async Task Slot_StaysTaken_UntilCleanupHasRun()
+    {
+        using var server = Start();
+        using var release = new ManualResetEventSlim();
+        var cleaning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Control.ClientDisconnected += _ =>
+        {
+            if (cleaning.TrySetResult())
+                release.Wait(Patience);
+        };
+
+        var first = await server.ConnectAsync();
+        await first.HelloAsync();
+        Assert.Contains("\"player\":0", await first.ReadAsync());
+        first.Dispose();
+        await cleaning.Task.WaitAsync(Patience);
+
+        using var second = await server.ConnectAsync();
+        await second.HelloAsync();
+        Assert.Contains("\"player\":1", await second.ReadAsync()); // 0 is still being cleaned up
+        release.Set();
+    }
 
     [Fact]
     public async Task Hello_IsWelcomed_AndPingAnswered()

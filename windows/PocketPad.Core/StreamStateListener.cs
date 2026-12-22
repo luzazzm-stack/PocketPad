@@ -33,7 +33,7 @@ public sealed class StreamStateListener : IDisposable
                 TcpClient client;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                    client = await AcceptLoop.NextAsync(_listener, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {

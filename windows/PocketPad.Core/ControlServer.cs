@@ -51,6 +51,15 @@ public sealed class ControlServer : IDisposable
     /// <summary>How long a new connection has to send a complete hello.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long a player's state packets have been missing. When set, a phone
+    /// silent for <see cref="StateTimeout"/> is dropped (PROTOCOL.md: a phone
+    /// that walks out of range or dies never closes its TCP connection).
+    /// </summary>
+    public Func<int, TimeSpan>? StateSilence { get; set; }
+
+    public TimeSpan StateTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>The port actually bound (useful when constructed with port 0).</summary>
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
@@ -76,7 +85,7 @@ public sealed class ControlServer : IDisposable
                 TcpClient client;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                    client = await AcceptLoop.NextAsync(_listener, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -103,6 +112,7 @@ public sealed class ControlServer : IDisposable
         bool pending = true;
 
         int player = -1;
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             // ---- handshake ----
@@ -145,6 +155,8 @@ public sealed class ControlServer : IDisposable
                 new Msg { T = "welcome", V = ProtocolVersion, Udp = UdpStateListener.DefaultPort, Stream = StreamStateListener.DefaultPort, Player = player }, ct)
                 .ConfigureAwait(false);
             ClientConnected?.Invoke(player, hello.Name ?? "phone", remote);
+            if (StateSilence is { } silence)
+                _ = DropWhenSilentAsync(client, player, silence, session.Token);
 
             // ---- session loop: answer pings until bye/EOF ----
             while (!ct.IsCancellationRequested)
@@ -164,14 +176,30 @@ public sealed class ControlServer : IDisposable
         }
         finally
         {
+            session.Cancel();
             if (pending)
                 Release(remote.Address);
             if (player >= 0)
             {
-                lock (_slotLock) { _slots[player] = null; }
-                ClientDisconnected?.Invoke(player);
+                // Clean up first, free the slot afterwards: a new phone must not
+                // take the slot while the old one's cleanup is still to run.
+                try { ClientDisconnected?.Invoke(player); }
+                finally { lock (_slotLock) { _slots[player] = null; } }
             }
         }
+    }
+
+    /// <summary>Close a connection whose phone stopped sending; the session loop then cleans up.</summary>
+    private async Task DropWhenSilentAsync(TcpClient client, int player,
+        Func<int, TimeSpan> silence, CancellationToken ct)
+    {
+        try
+        {
+            while (silence(player) < StateTimeout)
+                await Task.Delay(StateTimeout / 10, ct).ConfigureAwait(false);
+            client.Close();
+        }
+        catch (OperationCanceledException) { /* the session ended by itself */ }
     }
 
     /// <summary>Count a connection that has yet to say hello; false when there are too many.</summary>
