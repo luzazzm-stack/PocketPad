@@ -6,50 +6,87 @@ namespace PocketPad.Core;
 /// Turns trackpad packets into real Windows mouse input via SendInput —
 /// the same path a physical mouse driver uses, so every app accepts it.
 /// Buttons are level-triggered on the wire, so we emit down/up on transitions.
+///
+/// There is one Windows mouse and up to four phones: a button is down while any
+/// player holds it, so an idle phone's "nothing held" packets cannot undo
+/// another's drag. Thread-safe.
 /// </summary>
 public sealed class MouseInjector
 {
-    private MouseButtons _last = MouseButtons.None;
+    internal readonly record struct Event(int Dx, int Dy, int Data, uint Flags);
+
+    private readonly MouseButtons[] _held = new MouseButtons[StatePacket.MaxPlayers];
+    private MouseButtons _sent = MouseButtons.None;
+    private readonly object _lock = new();
+    private readonly Action<List<Event>> _send;
+
+    public MouseInjector() : this(SendToWindows) { }
+
+    internal MouseInjector(Action<List<Event>> send) => _send = send;
 
     public void Apply(MousePacket p)
     {
-        var inputs = new List<INPUT>(5);
-
-        if (p.Dx != 0 || p.Dy != 0)
-            inputs.Add(Mouse(p.Dx, p.Dy, 0, MOUSEEVENTF_MOVE));
-
-        AddTransition(inputs, p.Buttons, MouseButtons.Left, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
-        AddTransition(inputs, p.Buttons, MouseButtons.Right, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
-        AddTransition(inputs, p.Buttons, MouseButtons.Middle, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
-
-        if (p.Wheel != 0)
-            inputs.Add(Mouse(0, 0, p.Wheel * WHEEL_DELTA, MOUSEEVENTF_WHEEL));
-
-        _last = p.Buttons;
-
-        if (inputs.Count > 0)
+        lock (_lock)
         {
-            var arr = inputs.ToArray();
-            SendInput((uint)arr.Length, arr, Marshal.SizeOf<INPUT>());
+            var events = new List<Event>(5);
+
+            if (p.Dx != 0 || p.Dy != 0)
+                events.Add(new Event(p.Dx, p.Dy, 0, MOUSEEVENTF_MOVE));
+
+            _held[p.Player] = p.Buttons;
+            AddTransitions(events);
+
+            if (p.Wheel != 0)
+                events.Add(new Event(0, 0, p.Wheel * WHEEL_DELTA, MOUSEEVENTF_WHEEL));
+
+            if (events.Count > 0) _send(events);
         }
     }
 
-    /// <summary>Release anything still held (call on disconnect).</summary>
-    public void ReleaseAll() => Apply(new MousePacket(0, MouseButtons.None, 0, 0, 0));
-
-    private void AddTransition(List<INPUT> inputs, MouseButtons now, MouseButtons bit, uint down, uint up)
+    /// <summary>Release what one player still holds (call when that phone leaves).</summary>
+    public void Release(int player)
     {
-        bool wasDown = _last.HasFlag(bit);
-        bool isDown = now.HasFlag(bit);
-        if (isDown && !wasDown) inputs.Add(Mouse(0, 0, 0, down));
-        else if (!isDown && wasDown) inputs.Add(Mouse(0, 0, 0, up));
+        lock (_lock)
+        {
+            _held[player] = MouseButtons.None;
+            var events = new List<Event>(3);
+            AddTransitions(events);
+            if (events.Count > 0) _send(events);
+        }
     }
 
-    private static INPUT Mouse(int dx, int dy, int data, uint flags) => new()
+    /// <summary>Release everything (call on quit).</summary>
+    public void ReleaseAll()
     {
-        type = INPUT_MOUSE,
-        mi = new MOUSEINPUT { dx = dx, dy = dy, mouseData = data, dwFlags = flags },
-    };
+        for (int i = 0; i < _held.Length; i++) Release(i);
+    }
+
+    private void AddTransitions(List<Event> events)
+    {
+        var now = MouseButtons.None;
+        foreach (var held in _held) now |= held;
+
+        void Add(MouseButtons bit, uint down, uint up)
+        {
+            if (now.HasFlag(bit) == _sent.HasFlag(bit)) return;
+            events.Add(new Event(0, 0, 0, now.HasFlag(bit) ? down : up));
+        }
+
+        Add(MouseButtons.Left, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+        Add(MouseButtons.Right, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+        Add(MouseButtons.Middle, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+        _sent = now;
+    }
+
+    private static void SendToWindows(List<Event> events)
+    {
+        var inputs = events.Select(e => new INPUT
+        {
+            type = INPUT_MOUSE,
+            mi = new MOUSEINPUT { dx = e.Dx, dy = e.Dy, mouseData = e.Data, dwFlags = e.Flags },
+        }).ToArray();
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+    }
 
     private const uint INPUT_MOUSE = 0;
     private const uint MOUSEEVENTF_MOVE = 0x0001;

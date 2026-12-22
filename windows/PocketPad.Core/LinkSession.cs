@@ -136,7 +136,7 @@ public sealed class LinkSession : IDisposable
                 _joined[player] = false;
                 ReleasePad(player);
             }
-            _mouse.ReleaseAll();
+            _mouse.Release(player);
             var remaining = Interlocked.Decrement(ref _phoneCount);
             PhoneDisconnected?.Invoke(player, remaining);
         };
@@ -358,6 +358,7 @@ public sealed class LinkSession : IDisposable
                 DropPad(i);
             }
         }
+        _mouse.ReleaseAll();
         _control.Dispose();
         _stream.Dispose();
         _udp.Dispose();
