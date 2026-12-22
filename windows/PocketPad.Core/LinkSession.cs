@@ -117,12 +117,14 @@ public sealed class LinkSession : IDisposable
                     _pads[player]!.Connect();
                 }
             }
-            _udp.ResetSequence(player);
+            _udp.Bind(player, ep.Address);
             Interlocked.Increment(ref _phoneCount);
             PhoneConnected?.Invoke(player, name, ep);
         };
         _control.ClientDisconnected += player =>
         {
+            // First: packets still in flight must not undo the release below.
+            _udp.Unbind(player);
             lock (_padLock)
             {
                 if (_pads[player] is { } pad)
