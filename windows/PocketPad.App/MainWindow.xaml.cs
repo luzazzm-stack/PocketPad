@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -41,6 +43,25 @@ public partial class MainWindow : Window
         StartPulse();
         _tick.Tick += (_, _) => RefreshStats();
         StartSession();
+
+        // The sign-in task starts us before Wi-Fi has an address, and laptops
+        // change networks: keep the shown address and QR current.
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+        IsVisibleChanged += (_, _) => { if (IsVisible) RefreshAddress(); };
+    }
+
+    private void OnNetworkChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(RefreshAddress);
+
+    private void RefreshAddress()
+    {
+        if (_session is null) return;
+        var ip = LinkSession.PrimaryIPv4();
+        // Never offer 127.0.0.1: a phone takes that to mean "use the USB cable".
+        bool offline = IPAddress.IsLoopback(ip);
+        AddrText.Text = offline ? "no network" : ip.ToString();
+        var qr = offline ? null : MakeQr(_session.PairingUri(ip));
+        QrImage.Source = qr;
+        QrImageSmall.Source = qr;
     }
 
     // ================= session =================
@@ -77,12 +98,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var ip = LinkSession.PrimaryIPv4();
-        AddrText.Text = ip.ToString();
         CodeText.Text = PairingCode.Grouped(_session.Token);
-        var qr = MakeQr(_session.PairingUri(ip));
-        QrImage.Source = qr;
-        QrImageSmall.Source = qr;
+        RefreshAddress();
 
         _session.PhoneConnected += (player, name, _) => Dispatcher.Invoke(() =>
         {
@@ -167,9 +184,7 @@ public partial class MainWindow : Window
         }
         _session.ResetToken(code);
         CodeText.Text = PairingCode.Grouped(code);
-        var qr = MakeQr(_session.PairingUri(LinkSession.PrimaryIPv4()));
-        QrImage.Source = qr;
-        QrImageSmall.Source = qr;
+        RefreshAddress();
     }
 
     // ================= UI plumbing =================
@@ -317,6 +332,7 @@ public partial class MainWindow : Window
     private void ExitApp()
     {
         _reallyExit = true;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         DisposeTray();
         _session?.Dispose();
         Application.Current.Shutdown();

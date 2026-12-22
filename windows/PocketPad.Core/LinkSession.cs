@@ -212,8 +212,10 @@ public sealed class LinkSession : IDisposable
 
         // Offline (e.g. a phone hotspot with no internet): prefer a real LAN
         // address over a 169.254.x.x self-assigned one, which no phone can reach.
-        var host = Dns.GetHostEntry(Dns.GetHostName());
-        var candidates = host.AddressList
+        IPAddress[] all;
+        try { all = Dns.GetHostEntry(Dns.GetHostName()).AddressList; }
+        catch (SocketException) { return IPAddress.Loopback; }
+        var candidates = all
             .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip))
             .ToList();
         return candidates.FirstOrDefault(ip => !IsLinkLocal(ip))
