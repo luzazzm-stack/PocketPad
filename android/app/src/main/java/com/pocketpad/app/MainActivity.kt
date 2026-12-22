@@ -6,7 +6,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +35,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,7 +57,6 @@ import com.pocketpad.app.haptics.LocalHaptics
 import com.pocketpad.app.settings.AppSettings
 import com.pocketpad.app.settings.PadElement
 import com.pocketpad.app.settings.SettingsStore
-import com.pocketpad.app.transport.Discovery
 import com.pocketpad.app.transport.PadConnection
 import com.pocketpad.app.ui.GamepadScreen
 import com.pocketpad.app.ui.HelpScreen
@@ -88,7 +87,7 @@ sealed interface UiState {
 }
 
 /** Turn wire-level failures into instructions a person can follow. */
-private fun friendlyError(kind: String, detail: String?): String = when {
+internal fun friendlyError(kind: String, detail: String?): String = when {
     kind == "rejected" && detail == "token" ->
         "That code has expired. Read the new one off the PC window and try again."
     kind == "rejected" && detail == "busy" ->
@@ -105,6 +104,7 @@ private fun friendlyError(kind: String, detail: String?): String = when {
 class MainActivity : ComponentActivity() {
 
     private val prefs by lazy { getSharedPreferences("pocketpad", Context.MODE_PRIVATE) }
+    private val model: PocketViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 }
 
-                var ui by remember { mutableStateOf<UiState>(UiState.Idle()) }
+                var ui by model::ui
                 var showHelp by remember { mutableStateOf(false) }
                 val store = remember { SettingsStore(prefs) }
                 var settings by remember { mutableStateOf(store.load()) }
@@ -136,45 +136,19 @@ class MainActivity : ComponentActivity() {
                     store.save(s)
                 }
 
-                val scope = rememberCoroutineScope()
-
-                // [searched]: this attempt already came from discovery, so a
-                // failure is final instead of searching again in a loop.
-                fun connect(host: String, token: String, searched: Boolean = false) {
-                    val usb = PadConnection.isUsbHost(host)
-                    ui = UiState.Connecting(if (usb) "Connecting over USB…" else "Connecting…")
-                    // A USB link needs no address or code, so it must not overwrite the
-                    // remembered Wi-Fi PC.
-                    if (!usb) prefs.edit().putString("host", host)
-                        .putString("token", Discovery.normalizeCode(token)).apply()
-                    val name = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                    val conn = PadConnection(host.trim(), Discovery.normalizeCode(token), name)
-                    conn.start { event ->
-                        runOnUiThread {
-                            ui = when (event) {
-                                is PadConnection.Event.Connected ->
-                                    UiState.Playing(conn, null)
-                                is PadConnection.Event.Latency ->
-                                    (ui as? UiState.Playing)?.copy(latencyMs = event.rttMs) ?: ui
-                                is PadConnection.Event.Rejected ->
-                                    UiState.Idle(friendlyError("rejected", event.reason))
-                                is PadConnection.Event.Disconnected ->
-                                    if (ui is UiState.Connecting && !searched && token.isNotBlank()) {
-                                        // Saved address is dead — the PC probably got a new
-                                        // one. Ask the Wi-Fi who holds our code (PROTOCOL.md
-                                        // "Discovery") and retry there.
-                                        scope.launch {
-                                            val found = Discovery.find(Discovery.normalizeCode(token))
-                                            if (found != null) connect(found, token, searched = true)
-                                            else ui = UiState.Idle(friendlyError("failed", event.error))
-                                        }
-                                        UiState.Connecting("Looking for your PC on this Wi-Fi…")
-                                    } else if (ui is UiState.Connecting)
-                                        UiState.Idle(friendlyError(if (usb) "usb-failed" else "failed", event.error))
-                                    else
-                                        UiState.Idle(event.error?.let { friendlyError("lost", it) })
-                            }
+                // Back steps out one screen at a time; only the connect screen
+                // leaves the app. The help screen has its own handler.
+                BackHandler(enabled = ui !is UiState.Idle) {
+                    val s = ui as? UiState.Playing
+                    when {
+                        s == null -> model.leave() // still connecting
+                        s.screen == Screen.EDIT_LAYOUT -> ui = s.copy(screen = Screen.SETTINGS)
+                        s.screen == Screen.SETTINGS -> ui = s.copy(screen = Screen.PLAY)
+                        s.mode == PadConnection.Mode.MOUSE -> {
+                            s.connection.setMode(PadConnection.Mode.PAD)
+                            ui = s.copy(mode = PadConnection.Mode.PAD)
                         }
+                        else -> model.leave()
                     }
                 }
 
@@ -188,8 +162,8 @@ class MainActivity : ComponentActivity() {
                         error = s.error,
                         lastHost = prefs.getString("host", "") ?: "",
                         lastToken = prefs.getString("token", "") ?: "",
-                        onConnect = ::connect,
-                        onUsb = { connect(PadConnection.USB_HOST, "") },
+                        onConnect = model::connect,
+                        onUsb = { model.connect(PadConnection.USB_HOST, "") },
                         onHelp = { showHelp = true },
                     )
                     is UiState.Connecting -> Box(
