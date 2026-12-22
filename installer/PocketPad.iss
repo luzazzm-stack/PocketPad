@@ -50,10 +50,7 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\PocketPad Manual"; Filename: "{app}\manual.html"
 
 [Run]
-; Sign-in task: PocketPad in the tray with admin rights, no UAC prompt, also on battery.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\autostart.ps1"" -Exe ""{app}\{#AppExe}"""; \
-  Flags: runhidden waituntilterminated; Tasks: autostart
+; The sign-in task itself is registered in [Code], which can report a failure.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\autostart.ps1"" -Remove"; \
   Flags: runhidden waituntilterminated; Tasks: not autostart
@@ -105,6 +102,32 @@ Filename: "{sys}\netsh.exe"; \
   Flags: runhidden waituntilterminated; RunOnceId: "DelFwRule"
 
 [Code]
+// Sign-in task: PocketPad in the tray with admin rights, no UAC prompt, also on battery.
+// Not a [Run] entry because those ignore exit codes, and a user without administrator
+// rights must be told that PocketPad will not start by itself.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+  Why: String;
+begin
+  if (CurStep <> ssPostInstall) or not WizardIsTaskSelected('autostart') then
+    Exit;
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\autostart.ps1') +
+      '" -Exe "' + ExpandConstant('{app}\{#AppExe}') + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := 1;
+  if Code = 0 then
+    Exit;
+  if Code = 2 then
+    Why := 'Start at sign-in is not available for your Windows account: PocketPad needs ' +
+      'administrator rights, and this account does not have them.'
+  else
+    Why := 'Start at sign-in could not be set up.';
+  SuppressibleMsgBox(Why + #13#10#13#10 + 'Open PocketPad from the desktop icon when you want to play.',
+    mbInformation, MB_OK, IDOK);
+end;
+
 // An update must stop the bundled adb server first: it keeps adb.exe locked and the
 // file copy fails ("access denied", setup exit code 5).
 function PrepareToInstall(var NeedsRestart: Boolean): String;
